@@ -81,6 +81,17 @@ impl<'tcx> Ctxt<'tcx> {
     pub fn translate(mut self) -> Program {
         let tcx = self.tcx;
         let (entry, _ty) = tcx.entry_fn(()).unwrap();
+        // rustc passes the value returned by `main` to `Termination::report` and exits with the
+        // resulting status. MiniRust has no exit status, so we only support `main` returning `()`.
+        let entry_sig = tcx.fn_sig(entry).instantiate_identity().skip_norm_wip();
+        let entry_ret_ty =
+            tcx.normalize_erasing_late_bound_regions(self.typing_env(), entry_sig.output());
+        if !entry_ret_ty.is_unit() {
+            tcx.dcx().span_fatal(
+                tcx.def_span(entry),
+                format!("`main` returning `{entry_ret_ty}` is not supported, only `()` is"),
+            );
+        }
         let entry_instance = rs::Instance::mono(tcx, entry);
         let entry_name = FnName(Name::from_internal(0));
 

@@ -92,5 +92,7 @@ fn main() -> Result<()> {
         cfg("tests/pass", Mode::Pass),
         cfg("tests/ub", Mode::Panic),
         cfg("tests/panic", Mode::Panic),
+        // Programs that minimize rejects.
+        cfg("tests/fail", Mode::Panic),
     ])
 }
