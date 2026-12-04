@@ -220,6 +220,16 @@ impl<'cx, 'tcx> FnCtxt<'cx, 'tcx> {
             rs::TerminatorKind::Drop { place, target, .. } => {
                 let ty = place.ty(&self.body, self.tcx).ty;
                 let place = self.translate_place(place, span);
+                // Dropping a type without drop glue does nothing (like in Miri). We still
+                // evaluate the place.
+                if let rs::InstanceKind::DropGlue(_, None) =
+                    rs::Instance::resolve_drop_in_place(self.tcx, ty).def
+                {
+                    return TerminatorResult {
+                        stmts: list![Statement::PlaceMention(place)],
+                        terminator: Terminator::Goto(self.bb_name_map[&target]),
+                    };
+                }
                 let (drop_fn, ptr_to_drop) = match ty.kind() {
                     // For trait objects we must first fetch the drop function dynamically
                     rs::TyKind::Dynamic(..) => {
