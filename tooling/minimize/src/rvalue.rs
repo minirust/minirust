@@ -202,10 +202,22 @@ impl<'cx, 'tcx> FnCtxt<'cx, 'tcx> {
                     _ => rs::span_bug!(span, "Rvalue::Len only supported for arrays & slices"),
                 }
             }
-            smir::Rvalue::Discriminant(place) =>
-                ValueExpr::GetDiscriminant {
-                    place: GcCow::new(self.translate_place_smir(place, span)),
-                },
+            smir::Rvalue::Discriminant(place) => {
+                let place_ty = place.ty(&self.locals_smir).unwrap();
+                match self.translate_ty_smir(place_ty, span) {
+                    Type::Enum { .. } =>
+                        ValueExpr::GetDiscriminant {
+                            place: GcCow::new(self.translate_place_smir(place, span)),
+                        },
+                    // Types other than enums have discriminant 0.
+                    // FIXME: still evaluate the place -- it might have UB after all.
+                    _ => {
+                        let discr_ty = rv.ty(&self.locals_smir).unwrap();
+                        let discr_ty = self.translate_ty_smir(discr_ty, span);
+                        ValueExpr::Constant(Constant::Int(Int::ZERO), discr_ty)
+                    }
+                }
+            }
             smir::Rvalue::Repeat(op, c) => {
                 let c = c.eval_target_usize().unwrap();
                 let c = Int::from(c);
