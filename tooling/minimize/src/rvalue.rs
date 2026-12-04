@@ -333,9 +333,10 @@ impl<'cx, 'tcx> FnCtxt<'cx, 'tcx> {
                         // FIXME: Currently we always use the same result pointer here.
                         // Should we make this non-deterministic to model the duplication of
                         // functions hat rustc performs?
-                        let smir::Operand::Constant(f1) = operand else { panic!() };
+                        // The operand need not be a constant, but its type determines the function.
+                        let operand_ty = operand.ty(&self.locals_smir).unwrap();
                         let smir::TyKind::RigidTy(smir::RigidTy::FnDef(f, substs_ref)) =
-                            f1.ty().kind()
+                            operand_ty.kind()
                         else {
                             panic!()
                         };
