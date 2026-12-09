@@ -53,15 +53,15 @@ impl Type {
 impl Type {
     fn decode<M: Memory>(Type::Bool: Self, bytes: List<AbstractByte<M::Provenance>>) -> Option<Value<M>> {
         if bytes.len() != 1 { panic!("decode of Type::Bool with invalid length"); }
-        ret(match bytes[0] {
-            AbstractByte::Init(0, _) => Value::Bool(false),
-            AbstractByte::Init(1, _) => Value::Bool(true),
+        ret(match bytes[0].data::<M::T>() {
+            Some(0) => Value::Bool(false),
+            Some(1) => Value::Bool(true),
             _ => throw!(),
         })
     }
     fn encode<M: Memory>(Type::Bool: Self, val: Value<M>) -> List<AbstractByte<M::Provenance>> {
         let Value::Bool(b) = val else { panic!() };
-        list![AbstractByte::Init(if b { 1 } else { 0 }, None)]
+        list![AbstractByte::Data(if b { 1 } else { 0 })]
     }
 }
 ```
@@ -75,14 +75,14 @@ impl Type {
     fn decode<M: Memory>(Type::Int(IntType { signed, size }): Self, bytes: List<AbstractByte<M::Provenance>>) -> Option<Value<M>> {
         if bytes.len() != size.bytes() { panic!("decode of Type::Int with invalid length"); }
         // Fails if any byte is `Uninit`.
-        let bytes_data: List<u8> = bytes.try_map(|b| b.data())?;
+        let bytes_data: List<u8> = bytes.try_map(|b| b.data::<M::T>())?;
         ret(Value::Int(M::T::ENDIANNESS.decode(signed, bytes_data)))
     }
     fn encode<M: Memory>(Type::Int(IntType { signed, size }): Self, val: Value<M>) -> List<AbstractByte<M::Provenance>> {
         let Value::Int(i) = val else { panic!() };
         // `Endianness::encode` will do the integer's bound check.
         let bytes_data = M::T::ENDIANNESS.encode(signed, size, i).unwrap();
-        bytes_data.map(|b| AbstractByte::Init(b, None))
+        bytes_data.map(|b| AbstractByte::Data(b))
     }
 }
 ```
@@ -111,17 +111,14 @@ For wide pointers, `PtrType::as_wide_pair` defines the pointer as a pair of a th
 ```rust
 fn decode_ptr<M: Memory>(bytes: List<AbstractByte<M::Provenance>>) -> Option<ThinPointer<M::Provenance>> {
     if bytes.len() != M::T::PTR_SIZE.bytes() { panic!("decode of thin pointer with invalid length"); }
-    // Convert into list of bytes; fail if any byte is uninitialized.
-    let bytes_data = bytes.try_map(|b| b.data())?;
-    let addr = M::T::ENDIANNESS.decode(Unsigned, bytes_data);
-    // Get the provenance. Must be the same for all bytes, else we use `None`.
+    // Get the pointer value, which must be the same everywhere or we return `None`.
     // As start value we use the first byte's provenance (to avoid having to add a "top" element).
-    let provenance = bytes.fold_with_idx(
-        bytes[0].provenance_frag().map(|frag| frag.provenance),
+    let ptr = bytes.fold_with_idx(
+        bytes[0].pointer_frag().map(|(ptr, _idx)| ptr),
         |acc, idx, byte| {
             // Crucially, if `acc` is ever `None`, it remains `None`.
-            if let Some(frag) = byte.provenance_frag() &&
-                frag.position == idx && Some(frag.provenance) == acc
+            if let Some((frag_ptr, frag_idx)) = byte.pointer_frag() &&
+                frag_idx == idx && Some(frag_ptr) == acc
             {
                 acc
             } else {
@@ -129,16 +126,20 @@ fn decode_ptr<M: Memory>(bytes: List<AbstractByte<M::Provenance>>) -> Option<Thi
             }
         }
     );
-    ret(ThinPointer { addr, provenance })
+    if let Some(ptr) = ptr {
+        ret(ptr)
+    } else {
+        // No consistent provenance.
+        // Read as integer, and return that without provenance.
+        let Some(Value::Int(addr)) = Type::Int(IntType::usize_ty::<M::T>()).decode::<M>(bytes)
+            else { return None; };
+        ret(ThinPointer { addr, provenance: None })
+    }
 }
 
 fn encode_ptr<M: Memory>(ptr: ThinPointer<M::Provenance>) -> List<AbstractByte<M::Provenance>> {
-    let bytes_data = M::T::ENDIANNESS.encode(Unsigned, M::T::PTR_SIZE, ptr.addr).unwrap();
-    bytes_data.map_with_idx(|i, b|
-        AbstractByte::Init(b, ptr.provenance.map(|provenance|
-            ProvenanceFrag { provenance, position: i }
-        ))
-    )
+    let ptrs = list![ptr; M::T::PTR_SIZE.bytes()];
+    ptrs.map_with_idx(|pos, ptr| AbstractByte::PointerFrag { ptr, pos })
 }
 
 impl PointerMetaKind {
@@ -648,8 +649,8 @@ It would be a specification bug if the representation relations defined above vi
 ```rust
 #[allow(unused)]
 trait DefinedRelation {
-    /// returns whether `self` is less or as defined as `other`
-    fn le_defined(self, other: Self) -> bool;
+    /// Returns whether `self` is less or as defined as `other`.
+    fn le_defined<T: Target>(self, other: Self) -> bool;
 }
 ```
 
@@ -657,18 +658,18 @@ Starting with `AbstractByte`, we define `b1 <= b2` ("`b1` is less-or-equally-def
 
 ```rust
 impl<Provenance> DefinedRelation for AbstractByte<Provenance> {
-    fn le_defined(self, other: Self) -> bool {
+    fn le_defined<T: Target>(self, other: Self) -> bool {
         use AbstractByte::*;
         match (self, other) {
             // `Uninit <= _`: initializing something makes it "more defined".
             (Uninit, _) =>
                 true,
-            // Among initialized bytes, adding provenance makes it "more defined".
-            (Init(data1, None), Init(data2, _)) =>
-                data1 == data2,
+            // `Data(x)` is related to anything else that has the same data.
+            (Data(data1), _) =>
+                Some(data1) == other.data::<T>(),
             // If both bytes have provenance, everything must be equal.
-            (Init(data1, Some(provenance1)), Init(data2, Some(provenance2))) =>
-                data1 == data2 && provenance1 == provenance2,
+            (PointerFrag { ptr: ptr1, pos: pos1 }, PointerFrag { ptr: ptr2, pos: pos2 }) =>
+                ptr1 == ptr2 && pos1 == pos2,
             // Nothing else is related.
             _ => false,
         }
@@ -679,7 +680,7 @@ impl<Provenance> DefinedRelation for AbstractByte<Provenance> {
 Similarly, on `Pointer` we say that adding provenance in the thin pointer or metadata makes it more defined:
 ```rust
 impl<Provenance> DefinedRelation for ThinPointer<Provenance> {
-    fn le_defined(self, other: Self) -> bool {
+    fn le_defined<T: Target>(self, other: Self) -> bool {
         self.addr == other.addr &&
             match (self.provenance, other.provenance) {
                 (None, _) => true,
@@ -690,18 +691,18 @@ impl<Provenance> DefinedRelation for ThinPointer<Provenance> {
 }
 
 impl<Provenance> DefinedRelation for PointerMeta<Provenance> {
-    fn le_defined(self, other: Self) -> bool {
+    fn le_defined<T: Target>(self, other: Self) -> bool {
         match (self, other) {
-            (PointerMeta::VTablePointer(ptr1), PointerMeta::VTablePointer(ptr2)) => ptr1.le_defined(ptr2),
+            (PointerMeta::VTablePointer(ptr1), PointerMeta::VTablePointer(ptr2)) => ptr1.le_defined::<T>(ptr2),
             _ => self == other
         }
     }
 }
 
 impl<Provenance> DefinedRelation for Pointer<Provenance> {
-    fn le_defined(self, other: Self) -> bool {
-        self.thin_pointer.le_defined(other.thin_pointer) &&
-            self.metadata.le_defined(other.metadata)
+    fn le_defined<T: Target>(self, other: Self) -> bool {
+        self.thin_pointer.le_defined::<T>(other.thin_pointer) &&
+            self.metadata.le_defined::<T>(other.metadata)
     }
 }
 ```
@@ -709,10 +710,10 @@ impl<Provenance> DefinedRelation for Pointer<Provenance> {
 The order on `List<AbstractByte>` is assumed to be such that `bytes1 <= bytes2` if and only if they have the same length and are bytewise related by `<=`.
 In fact, we define this to be in general how lists are partially ordered (based on the order of their element type):
 ```rust
-impl<T: DefinedRelation> DefinedRelation for List<T> {
-    fn le_defined(self, other: Self) -> bool {
+impl<U: DefinedRelation> DefinedRelation for List<U> {
+    fn le_defined<T: Target>(self, other: Self) -> bool {
         self.len() == other.len() &&
-            self.zip(other).all(|(l, r)| l.le_defined(r))
+            self.zip(other).all(|(l, r)| l.le_defined::<T>(r))
     }
 }
 ```
@@ -720,7 +721,7 @@ impl<T: DefinedRelation> DefinedRelation for List<T> {
 For `Value`, we lift the order on byte lists to relate `Bytes`s, and otherwise require equality:
 ```rust
 impl<M: Memory> DefinedRelation for Value<M> {
-    fn le_defined(self, other: Self) -> bool {
+    fn le_defined<T: Target>(self, other: Self) -> bool {
         use Value::*;
         match (self, other) {
             (Int(i1), Int(i2)) =>
@@ -728,12 +729,12 @@ impl<M: Memory> DefinedRelation for Value<M> {
             (Bool(b1), Bool(b2)) =>
                 b1 == b2,
             (Ptr(p1), Ptr(p2)) =>
-                p1.le_defined(p2),
+                p1.le_defined::<T>(p2),
             (Tuple(vals1), Tuple(vals2)) =>
-                vals1.le_defined(vals2),
+                vals1.le_defined::<T>(vals2),
             (Variant { discriminant: discriminant1, data: data1 }, Variant { discriminant: discriminant2, data: data2 }) =>
-                discriminant1 == discriminant2 && data1.le_defined(data2),
-            (Union(chunks1), Union(chunks2)) => chunks1.le_defined(chunks2),
+                discriminant1 == discriminant2 && data1.le_defined::<T>(data2),
+            (Union(chunks1), Union(chunks2)) => chunks1.le_defined::<T>(chunks2),
             _ => false
         }
     }
@@ -742,11 +743,11 @@ impl<M: Memory> DefinedRelation for Value<M> {
 
 Finally, on `Option<Value>` we assume that `None <= _`, and `Some(v1) <= Some(v2)` if and only if `v1 <= v2`:
 ```rust
-impl<T: DefinedRelation> DefinedRelation for Option<T> {
-    fn le_defined(self, other: Self) -> bool {
+impl<U: DefinedRelation> DefinedRelation for Option<U> {
+    fn le_defined<T: Target>(self, other: Self) -> bool {
         match (self, other) {
             (None, _) => true,
-            (Some(l), Some(r)) => l.le_defined(r),
+            (Some(l), Some(r)) => l.le_defined::<T>(r),
             _ => false
         }
     }
