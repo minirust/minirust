@@ -148,16 +148,15 @@ impl Type {
                 ptr_type.check_wf::<T>(prog)?;
             }
             Tuple { sized_fields, unsized_field, sized_head_layout } => {
-                for (_offset, ty) in sized_fields {
-                    // Recursively check the field type.
-                    ty.check_wf::<T>(prog)?;
-                    ensure_wf(ty.layout::<T>().is_sized(), "Type::Tuple: unsized field type in head")?;
-                }
+                // Recursively check all fields, and compute their offset and size.
+                let mut offset_and_sz = sized_fields.try_map(|(offset, ty)| {
+                    let layout = ty.layout::<T>();
+                    ensure_wf(layout.is_sized(), "Type::Tuple: unsized field type in head")?;
+                    Ok((offset, layout.expect_size("ensured to be sized above")))
+                })?;
                 // The fields must not overlap.
                 // We check fields in the order of their (absolute) offsets.
                 // When two fields are at the same offset, we put the zero-sized fields first.
-                let mut offset_and_sz = sized_fields.map(|(offset, ty)| 
-                    (offset, ty.layout::<T>().expect_size("ensured to be sized above")));
                 offset_and_sz.sort_by_key(|(off, sz)| (off, sz));
                 let mut last_end = Size::ZERO;
                 for (offset, sz) in offset_and_sz {
