@@ -6,10 +6,17 @@ use crate::*;
 // Those can be found by grepping "IGNORED".
 
 /// A MIR statement becomes either a MiniRust statement or an intrinsic with some arguments, which
-/// then starts a new basic block.
+/// then starts a new basic block. The statements in `before` are executed before the intrinsic,
+/// and the ones in `after` at the beginning of the new basic block.
 enum StatementResult {
     Statement(Statement),
-    Intrinsic { intrinsic: IntrinsicOp, destination: PlaceExpr, arguments: List<ValueExpr> },
+    Intrinsic {
+        before: List<Statement>,
+        intrinsic: IntrinsicOp,
+        destination: PlaceExpr,
+        arguments: List<ValueExpr>,
+        after: List<Statement>,
+    },
 }
 
 /// A MIR terminator becomes a MiniRust terminator, possibly preceded by a list
@@ -33,7 +40,10 @@ impl<'cx, 'tcx> FnCtxt<'cx, 'tcx> {
                 StatementResult::Statement(stmt) => {
                     cur_block_statements.push(stmt);
                 }
-                StatementResult::Intrinsic { intrinsic, destination, arguments } => {
+                StatementResult::Intrinsic { before, intrinsic, destination, arguments, after } => {
+                    for stmt in before.iter() {
+                        cur_block_statements.push(stmt);
+                    }
                     // Generate a fresh bb name.
                     let next_bb = self.fresh_bb_name();
                     // End the current block by jumping to the next one.
@@ -52,7 +62,7 @@ impl<'cx, 'tcx> FnCtxt<'cx, 'tcx> {
                     assert!(old.is_none()); // make sure we do not overwrite a bb
                     // Go on building the next block.
                     cur_block_name = next_bb;
-                    cur_block_statements = List::new();
+                    cur_block_statements = after;
                 }
             }
         }
@@ -75,21 +85,40 @@ impl<'cx, 'tcx> FnCtxt<'cx, 'tcx> {
                 // Some things that MIR handles as rvalues are non-deterministic,
                 // so MiniRust treats them differently.
                 match rval {
-                    rs::Rvalue::Cast(rs::CastKind::PointerExposeProvenance, operand, _) => {
+                    rs::Rvalue::Cast(rs::CastKind::PointerExposeProvenance, operand, target_ty) => {
                         let operand = self.translate_operand(operand, span);
+                        let Type::Int(int_ty) = self.translate_ty(*target_ty, span) else {
+                            rs::span_bug!(span, "PointerExposeProvenance cast to non-int type");
+                        };
+                        // The intrinsic returns a `usize`, but the cast can target any integer
+                        // type. So we expose into a `usize` temporary and cast that.
+                        let tmp = self.fresh_local_name();
+                        self.locals.insert(tmp, <usize>::get_type());
+                        let tmp_val = ValueExpr::Load { source: GcCow::new(PlaceExpr::Local(tmp)) };
+                        let cast = ValueExpr::UnOp {
+                            operator: UnOp::Cast(CastOp::IntToInt(int_ty)),
+                            operand: GcCow::new(tmp_val),
+                        };
+                        let assign = Statement::Assign { destination, source: cast };
                         return StatementResult::Intrinsic {
+                            before: list![Statement::StorageLive(tmp)],
                             intrinsic: IntrinsicOp::PointerExposeProvenance,
-                            destination,
+                            destination: PlaceExpr::Local(tmp),
                             arguments: list![operand],
+                            after: list![assign, Statement::StorageDead(tmp)],
                         };
                     }
                     rs::Rvalue::Cast(rs::CastKind::PointerWithExposedProvenance, operand, _) => {
                         // TODO untested so far! (Can't test because of `predict`)
                         let operand = self.translate_operand(operand, span);
+                        // The cast can start from any integer type, so we first cast to `usize`.
+                        let operand = build::int_cast::<usize>(operand);
                         return StatementResult::Intrinsic {
+                            before: list![],
                             intrinsic: IntrinsicOp::PointerWithExposedProvenance,
                             destination,
                             arguments: list![operand],
+                            after: list![],
                         };
                     }
                     _ => {}
@@ -122,9 +151,11 @@ impl<'cx, 'tcx> FnCtxt<'cx, 'tcx> {
                         // Doesn't return anything, get us a dummy place.
                         let destination = build::unit_place();
                         return StatementResult::Intrinsic {
+                            before: list![],
                             intrinsic: IntrinsicOp::Assume,
                             destination,
                             arguments: list![op],
+                            after: list![],
                         };
                     }
                     rs::NonDivergingIntrinsic::CopyNonOverlapping(_) =>
