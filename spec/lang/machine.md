@@ -145,7 +145,7 @@ impl<M: Memory> Machine<M> {
         for (global_name, global) in prog.globals {
             let mut bytes = global.bytes.map(|b|
                 match b {
-                    Some(x) => AbstractByte::Init(x, None),
+                    Some(x) => AbstractByte::Data(x),
                     None => AbstractByte::Uninit
                 }
             );
