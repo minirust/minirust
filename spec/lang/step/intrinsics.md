@@ -378,7 +378,7 @@ impl<M: Memory> Machine<M> {
         };
         let bytes = self.mem.load(ptr.thin_pointer, size, align, Atomicity::None)?;
 
-        let Some(data) =  bytes.try_map(|byte| byte.data()) else {
+        let Some(data) =  bytes.try_map(|byte| byte.data::<M::T>()) else {
             throw_ub!("invalid argument to `RawEq` intrinsic: byte is uninitialized");
         };
 
