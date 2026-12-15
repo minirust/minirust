@@ -21,11 +21,20 @@ impl<'tcx> Ctxt<'tcx> {
 
         let (variants, discriminator) = match layout.variants() {
             rs::Variants::Empty => {
-                // These have no variants... right?
-                for _ in adt_def.variants().iter_enumerated() {
-                    unreachable!()
+                // There is no inhabited variant, but there can be uninhabited variants (with only
+                // zero-sized fields). None of them can be discriminated.
+                let mut translated_variants = Map::new();
+                for (variant_idx, variant_def) in adt_def.variants().iter_enumerated() {
+                    let discr = adt_def.discriminant_for_variant(self.tcx, variant_idx);
+                    let discr_int = int_from_bits(discr.val, discriminant_ty);
+                    let fields = self.translate_adt_variant_fields(None, variant_def, sref, span);
+                    let variant = Variant {
+                        ty: build::tuple_ty(&fields.iter().collect::<Vec<_>>(), size, align),
+                        tagger: Map::new(),
+                    };
+                    translated_variants.insert(discr_int, variant);
                 }
-                (Map::new(), Discriminator::Invalid)
+                (translated_variants, Discriminator::Invalid)
             }
             rs::Variants::Single { index: single_variant_idx } => {
                 // There is a single *inhabited* variant, but there can be other uninhabited variants.
