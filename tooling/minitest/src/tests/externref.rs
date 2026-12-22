@@ -66,6 +66,24 @@ fn copy_local() {
     assert_stop::<WasmBasicMem>(p);
 }
 
+/// Assigning to an initialized externref local replaces the reference it holds.
+#[test]
+fn reassign_local() {
+    let locals = [externref_ty(), externref_ty(), <bool>::get_type()];
+    let b0 = block!(storage_live(0), storage_live(1), storage_live(2), externref_new(local(0), 1));
+    let b1 = block!(externref_new(local(1), 2));
+    let b2 = block!(
+        externref_set(0, externref_get(1)),
+        externref_eq(local(2), externref_get(0), externref_get(1), 3)
+    );
+    let b3 = block!(if_(load(local(2)), 4, 5));
+    let b4 = block!(exit());
+    let b5 = block!(abort());
+    let f = function(Ret::No, 0, &locals, &[b0, b1, b2, b3, b4, b5]);
+    let p = program(&[f]);
+    assert_stop::<WasmBasicMem>(p);
+}
+
 /// Externref can be passed as a by-value argument and returned from a function,
 /// and the same reference comes back.
 #[test]
