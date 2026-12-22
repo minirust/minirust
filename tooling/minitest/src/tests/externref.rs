@@ -231,10 +231,7 @@ fn atomic_store_externref() {
 fn ill_formed_without_wasm() {
     let locals = [externref_ty()];
     let p = small_program(&locals, &[]);
-    assert_ill_formed::<BasicMem>(
-        p,
-        "Type::Externref: externref requires a WebAssembly embedding",
-    );
+    assert_ill_formed::<BasicMem>(p, "Type::Externref: externref requires a WebAssembly embedding");
     assert_stop::<WasmBasicMem>(p);
 }
 
