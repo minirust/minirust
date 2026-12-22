@@ -94,6 +94,11 @@ fn fmt_statement(st: Statement, comptypes: &mut Vec<CompType>) -> String {
             let right = fmt_value_expr(source, comptypes).to_string();
             format!("    {left} = {right};")
         }
+        Statement::ExternrefSet { local, value } => {
+            let local = fmt_local_name(local).to_string();
+            let value = fmt_value_expr(value, comptypes).to_string();
+            format!("    externref_set({local}, {value});")
+        }
         Statement::PlaceMention(place) => {
             let place = fmt_place_expr(place, comptypes).to_string();
             format!("    _ = {place};")
@@ -253,6 +258,8 @@ fn fmt_terminator(t: Terminator, comptypes: &mut Vec<CompType>) -> String {
                 IntrinsicOp::PointerExposeProvenance => "pointer_expose_provenance",
                 IntrinsicOp::PointerWithExposedProvenance => "pointer_with_exposed_provenance",
                 IntrinsicOp::GetUnwindPayload => "get_unwind_payload",
+                IntrinsicOp::ExternrefNew => "externref_new",
+                IntrinsicOp::ExternrefEq => "externref_eq",
             };
             let args: Vec<_> =
                 arguments.iter().map(|arg| fmt_value_expr(arg, comptypes).to_string()).collect();

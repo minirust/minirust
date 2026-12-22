@@ -116,6 +116,10 @@ pub(super) fn fmt_value_expr(v: ValueExpr, comptypes: &mut Vec<CompType>) -> Fmt
             let place = fmt_place_expr(place.extract(), comptypes).to_string();
             FmtExpr::Atomic(format!("discriminant({place})"))
         }
+        ValueExpr::ExternrefGet(local) => {
+            let local = fmt_local_name(local).to_string();
+            FmtExpr::Atomic(format!("externref_get({local})"))
+        }
         ValueExpr::Load { source } => {
             let source = source.extract();
             let source = fmt_place_expr(source, comptypes).to_string();

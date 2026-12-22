@@ -458,6 +458,22 @@ impl Type {
 }
 ```
 
+### Externref
+
+Externref values have no byte representation at all, so there is no representation relation for them.
+They only exist in locals, which the stack frame stores directly rather than in memory.
+
+```rust
+impl Type {
+    fn decode<M: Memory>(Type::Externref: Self, bytes: List<AbstractByte<M::Provenance>>) -> Option<Value<M>> {
+        panic!("decode of Type::Externref: externref values have no byte representation")
+    }
+    fn encode<M: Memory>(Type::Externref: Self, val: Value<M>) -> List<AbstractByte<M::Provenance>> {
+        panic!("encode of Type::Externref: externref values have no byte representation")
+    }
+}
+```
+
 ## Well-formed values
 
 We call a value `val` *well-formed* for a type `ty` if `machine.check_value(val, ty).is_ok()`.
@@ -577,6 +593,10 @@ impl<M: Memory> Machine<M> {
                     throw_ub!("Value::Variant: invalid discrimant");
                 };
                 self.check_value(data, variant.ty)?;
+            }
+            (Value::Externref(id), Type::Externref) => {
+                // The host must have actually created this reference.
+                ensure_else_ub(id >= 0 && id < self.externref_count, "Value::Externref: invalid externref")?;
             }
             (_, Type::Slice { .. }) => panic!("Value: slices cannot be represented as values"),
             (_, Type::TraitObject { .. }) => panic!("Value: trait objects cannot be represented as values"),
@@ -735,6 +755,8 @@ impl<M: Memory> DefinedRelation for Value<M> {
             (Variant { discriminant: discriminant1, data: data1 }, Variant { discriminant: discriminant2, data: data2 }) =>
                 discriminant1 == discriminant2 && data1.le_defined::<T>(data2),
             (Union(chunks1), Union(chunks2)) => chunks1.le_defined::<T>(chunks2),
+            (Externref(id1), Externref(id2)) =>
+                id1 == id2,
             _ => false
         }
     }

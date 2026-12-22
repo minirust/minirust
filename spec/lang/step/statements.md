@@ -29,6 +29,21 @@ impl<M: Memory> Machine<M> {
         ret(())
     }
 
+    /// Set the value of an externref local of the current stack frame; `None` de-initializes it.
+    fn set_externref_local(&mut self, local: LocalName, val: Option<Value<M>>) -> Result {
+        if !self.cur_frame().externref_locals.contains_key(local) {
+            throw_ub!("access to a dead local");
+        }
+        self.mutate_cur_frame(|frame, _mem| { frame.externref_locals.insert(local, val); });
+        ret(())
+    }
+
+    fn eval_statement(&mut self, Statement::ExternrefSet { local, value }: Statement) -> NdResult {
+        let (val, _) = self.eval_value(value)?;
+        self.set_externref_local(local, Some(val))?;
+        ret(())
+    }
+
     fn eval_statement(&mut self, Statement::Assign { destination, source }: Statement) -> NdResult {
         let (place, ty) = self.eval_place(destination)?;
         let (val, _) = self.eval_value(source)?;
@@ -97,7 +112,7 @@ impl<M: Memory> Machine<M> {
     fn retag_val(&mut self, val: Value<M>, ty: Type, fn_entry: bool) -> Result<Value<M>> {
         ret(match (val, ty) {
             // no (identifiable) pointers
-            (Value::Int(..) | Value::Bool(..) | Value::Union(..), _) =>
+            (Value::Int(..) | Value::Bool(..) | Value::Union(..) | Value::Externref(..), _) =>
                 val,
             // base case
             (Value::Ptr(ptr), Type::Ptr(ptr_type)) => {
@@ -160,6 +175,7 @@ impl<M: Memory> Machine<M> {
 ## StorageDead and StorageLive
 
 These operations (de)allocate the memory backing a local.
+Locals of type `externref` are not backed by memory, so for them this only affects the stack frame.
 
 ```rust
 impl<M: Memory> StackFrame<M> {
@@ -167,6 +183,11 @@ impl<M: Memory> StackFrame<M> {
         // First remove the old storage, if any.
         // This means the same address may be re-used for the new stoage.
         self.storage_dead(mem, local)?;
+        if self.func.locals[local].layout::<M::T>().is_externref() {
+            // The local starts out uninitialized.
+            self.externref_locals.insert(local, None);
+            return ret(());
+        }
         // Then allocate the new storage.
         let pointee_size = self.func.locals[local].layout::<M::T>().expect_size("WF ensures all locals are sized");
         let pointee_align = self.func.locals[local].layout::<M::T>().expect_align("WF ensures all locals are sized");
@@ -176,6 +197,10 @@ impl<M: Memory> StackFrame<M> {
     }
 
     fn storage_dead(&mut self, mem: &mut ConcurrentMemory<M>, local: LocalName) -> NdResult {
+        if self.func.locals[local].layout::<M::T>().is_externref() {
+            self.externref_locals.remove(local);
+            return ret(());
+        }
         let pointee_size = self.func.locals[local].layout::<M::T>().expect_size("WF ensures all locals are sized");
         let pointee_align = self.func.locals[local].layout::<M::T>().expect_align("WF ensures all locals are sized");
         if let Some(ptr) = self.locals.remove(local) {

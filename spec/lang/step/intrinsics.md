@@ -621,3 +621,56 @@ impl<M: Memory> Machine<M> {
     }
 }
 ```
+
+## Externref host intrinsics
+
+WebAssembly embeddings are modelled based on just two host intrinsic `externref` operations: creating an externref, and comparing an externref.
+The only thing the program can do with an `externref` is move it between locals and pass it to functions.
+Nullability is deliberately not modelled and any `externref` may or may not be the `null` value.
+This model could extend or externref pointers as table indices in future e.g. via https://discourse.llvm.org/t/rfc-webassembly-externref-t-pointers-in-clang-and-llvm/91914.
+
+```rust
+impl<M: Memory> Machine<M> {
+    fn eval_intrinsic(
+        &mut self,
+        IntrinsicOp::ExternrefNew: IntrinsicOp,
+        arguments: List<(Value<M>, Type)>,
+        ret_ty: Type,
+    ) -> NdResult<Value<M>> {
+        if arguments.len() != 0 {
+            throw_ub!("invalid number of arguments for `ExternrefNew` intrinsic");
+        }
+        if ret_ty != Type::Externref {
+            throw_ub!("invalid return type for `ExternrefNew` intrinsic")
+        }
+
+        // The host hands out a fresh reference.
+        let id = self.externref_count;
+        self.externref_count += 1;
+
+        ret(Value::Externref(id))
+    }
+
+    fn eval_intrinsic(
+        &mut self,
+        IntrinsicOp::ExternrefEq: IntrinsicOp,
+        arguments: List<(Value<M>, Type)>,
+        ret_ty: Type,
+    ) -> NdResult<Value<M>> {
+        if arguments.len() != 2 {
+            throw_ub!("invalid number of arguments for `ExternrefEq` intrinsic");
+        }
+        let Value::Externref(left) = arguments[0].0 else {
+            throw_ub!("invalid first argument for `ExternrefEq` intrinsic: not an externref");
+        };
+        let Value::Externref(right) = arguments[1].0 else {
+            throw_ub!("invalid second argument for `ExternrefEq` intrinsic: not an externref");
+        };
+        if ret_ty != Type::Bool {
+            throw_ub!("invalid return type for `ExternrefEq` intrinsic")
+        }
+
+        ret(Value::Bool(left == right))
+    }
+}
+```

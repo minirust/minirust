@@ -89,6 +89,9 @@ pub enum Type {
     },
     /// A `dyn TraitName`. Commonly only used behind a pointer.
     TraitObject(TraitName),
+    /// A WebAssembly `externref`: an opaque reference provided by the host.
+    /// This type has no byte representation, so its values never live in memory.
+    Externref,
 }
 
 pub struct IntType {
@@ -175,6 +178,7 @@ impl Type {
                 elem.layout::<T>().expect_align("WF ensures array element is sized"),
             ),
             TraitObject(trait_name) => LayoutStrategy::TraitObject(trait_name),
+            Externref => LayoutStrategy::Externref,
         }
     }
 
@@ -232,8 +236,15 @@ impl TupleHeadLayout {
 }
 
 impl LayoutStrategy {
+    /// Whether values of this type can be held in locals and passed around.
+    /// Note that this is `true` for `externref`, which has no size at all (see `is_externref`).
     pub fn is_sized(self) -> bool {
-        matches!(self, LayoutStrategy::Sized(..))
+        matches!(self, LayoutStrategy::Sized(..) | LayoutStrategy::Externref)
+    }
+
+    /// Whether this is the layout of `externref`, which has no byte representation.
+    pub fn is_externref(self) -> bool {
+        matches!(self, LayoutStrategy::Externref)
     }
 
     /// Returns the size when the type must be statically sized.
@@ -284,6 +295,7 @@ impl LayoutStrategy {
             LayoutStrategy::Slice(..) => PointerMetaKind::ElementCount,
             LayoutStrategy::TraitObject(trait_name) => PointerMetaKind::VTablePointer(trait_name),
             LayoutStrategy::Tuple { tail, .. } => tail.meta_kind(),
+            LayoutStrategy::Externref => PointerMetaKind::None,
         }
     }
 }

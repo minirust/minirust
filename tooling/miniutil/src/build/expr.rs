@@ -44,6 +44,10 @@ pub fn null() -> ValueExpr {
     ValueExpr::Constant(Constant::PointerWithoutProvenance(0.into()), <*const ()>::get_type())
 }
 
+pub fn externref_get(x: u32) -> ValueExpr {
+    ValueExpr::ExternrefGet(LocalName(Name::from_internal(x)))
+}
+
 pub fn load(p: PlaceExpr) -> ValueExpr {
     ValueExpr::Load { source: GcCow::new(p) }
 }

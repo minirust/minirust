@@ -21,6 +21,9 @@ enum Value<M: Memory> {
     },
     /// Unions are represented as "lists of chunks", where each chunk is just a raw list of bytes.
     Union(List<List<AbstractByte<M::Provenance>>>),
+    /// An opaque reference provided by the host.
+    /// The integer identifies it among all the references the host has provided.
+    Externref(Int),
 }
 ```
 

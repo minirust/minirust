@@ -21,6 +21,9 @@ pub trait Target {
     /// Maximum size of an atomic operation.
     const MAX_ATOMIC_SIZE: Size;
 
+    /// Whether this is a WebAssembly embedding, where the host provides `externref` values.
+    const WASM_EMBEDDING: bool;
+
     /// Checks that `size` is not too large for this target.
     fn valid_size(size: Size) -> bool;
 }
@@ -39,6 +42,30 @@ impl Target for x86_64 {
     const ENDIANNESS: Endianness = LittleEndian;
 
     const MAX_ATOMIC_SIZE: Size = Size::from_bits_const(64).unwrap();
+
+    const WASM_EMBEDDING: bool = false;
+
+    fn valid_size(size: Size) -> bool {
+        size.bytes().in_bounds(Signed, Self::PTR_SIZE)
+    }
+}
+```
+
+And here is a WebAssembly target, where the program is embedded in a host that provides `externref` values:
+
+```rust
+#[allow(non_camel_case_types)]
+pub struct wasm64;
+
+impl Target for wasm64 {
+    const PTR_SIZE: Size = Size::from_bits_const(64).unwrap();
+    const PTR_ALIGN: Align = Align::from_bits_const(64).unwrap();
+    const INT_MAX_ALIGN: Align = Align::from_bits_const(128).unwrap();
+    const ENDIANNESS: Endianness = LittleEndian;
+
+    const MAX_ATOMIC_SIZE: Size = Size::from_bits_const(64).unwrap();
+
+    const WASM_EMBEDDING: bool = true;
 
     fn valid_size(size: Size) -> bool {
         size.bytes().in_bounds(Signed, Self::PTR_SIZE)
