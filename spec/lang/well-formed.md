@@ -150,6 +150,7 @@ impl Type {
             Tuple { sized_fields, unsized_field, sized_head_layout } => {
                 // Recursively check all fields, and compute their offset and size.
                 let mut offset_and_sz = sized_fields.try_map(|(offset, ty)| {
+                    ty.check_wf::<T>(prog)?;
                     let layout = ty.layout::<T>();
                     ensure_wf(layout.is_sized(), "Type::Tuple: unsized field type in head")?;
                     Ok((offset, layout.expect_size("ensured to be sized above")))
