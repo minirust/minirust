@@ -36,6 +36,10 @@ pub struct Machine<M: Memory> {
     /// The Locks
     locks: List<LockState>,
 
+    /// Counts how many externrefs the host has created.
+    /// A `Value::Externref(id)` is well-formed iff `0 <= id < externref_count`.
+    externref_count: Int,
+
     /// Stores a pointer to each of the global allocations, which are all `Sized`.
     global_ptrs: Map<GlobalName, ThinPointer<M::Provenance>>,
 
@@ -58,6 +62,10 @@ struct StackFrame<M: Memory> {
 
     /// For each live local, the location in memory where its value is stored.
     locals: Map<LocalName, ThinPointer<M::Provenance>>,
+
+    /// Locals of type `externref` are not backed by memory.
+    /// For each such live local, this stores its value, or `None` if it is uninitialized.
+    externref_locals: Map<LocalName, Option<Value<M>>>,
 
     /// Expresses what happens after the callee (this function) returns or resumes unwinding.
     stack_pop_action: StackPopAction<M>,
@@ -88,8 +96,16 @@ enum StackPopAction<M: Memory> {
         unwind_block: Option<BbName>,
         /// The location where the caller wants to see the return value.
         /// The caller type already been checked to be suitably compatible with the callee return type.
-        ret_val_ptr: ThinPointer<M::Provenance>,
+        ret_val_ptr: ReturnValue<M::Provenance>,
     },
+}
+
+/// Where the caller wants to see the return value.
+enum ReturnValue<Provenance> {
+    /// A location in memory.
+    Pointer(ThinPointer<Provenance>),
+    /// An externref local of the caller's stack frame.
+    ExternrefLocal(LocalName),
 }
 ```
 
@@ -180,6 +196,7 @@ impl<M: Memory> Machine<M> {
             vtable_ptrs,
             threads: list![],
             locks: List::new(),
+            externref_count: Int::ZERO,
             active_thread: ThreadId::ZERO,
             synchronized_threads: Set::new(),
             stdout,

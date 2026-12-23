@@ -127,6 +127,8 @@ fn check_abi_compatibility(
             caller_discriminant_ty == callee_discriminant_ty &&
             caller_size == callee_size &&
             caller_align == callee_align,
+        (Type::Externref, Type::Externref) =>
+            true,
         // Different kind of type, definitely incompatible.
         _ =>
             false
@@ -187,6 +189,7 @@ impl<M: Memory> Machine<M> {
         let mut frame = StackFrame {
             func,
             locals: Map::new(),
+            externref_locals: Map::new(),
             stack_pop_action,
             next_block: func.start,
             next_stmt: Int::ZERO,
@@ -218,11 +221,16 @@ impl<M: Memory> Machine<M> {
             if !check_abi_compatibility(caller_ty, func.locals[callee_local]) {
                 throw_ub!("call ABI violation: argument types are not compatible");
             }
-            // Copy the value at caller (source) type -- that's necessary since it is the type we did the load at (in `eval_argument`).
-            // We know the types have compatible layout so this will fit into the allocation.
-            // The local is freshly allocated so there should be no reason the store can fail.
-            let align = caller_ty.layout::<M::T>().expect_align("WF ensures function arguments are sized");
-            self.typed_store(frame.locals[callee_local], caller_val, caller_ty, align, Atomicity::None).unwrap();
+            if caller_ty.layout::<M::T>().is_externref() {
+                // Externref locals are not in memory; the stack frame stores their value.
+                frame.externref_locals.insert(callee_local, Some(caller_val));
+            } else {
+                // Copy the value at caller (source) type -- that's necessary since it is the type we did the load at (in `eval_argument`).
+                // We know the types have compatible layout so this will fit into the allocation.
+                // The local is freshly allocated so there should be no reason the store can fail.
+                let align = caller_ty.layout::<M::T>().expect_align("WF ensures function arguments are sized");
+                self.typed_store(frame.locals[callee_local], caller_val, caller_ty, align, Atomicity::None).unwrap();
+            }
         }
 
         ret(frame)
@@ -233,17 +241,17 @@ impl<M: Memory> Machine<M> {
         callee: Function,
         caller_conv: CallingConvention,
         arguments: List<(Value<M>, Type)>,
-        caller_ret: (Place<M>, Type),
+        caller_ret: (ReturnValue<M::Provenance>, Type),
         next_block: Option<BbName>,
         unwind_block: Option<BbName>,
     ) -> NdResult {
-        let (caller_ret_place, caller_ret_ty) = caller_ret;
+        let (caller_ret_val, caller_ret_ty) = caller_ret;
 
         // Set up the stack frame.
         let stack_pop_action = StackPopAction::BackToCaller {
             next_block,
             unwind_block,
-            ret_val_ptr: caller_ret_place.ptr.thin_pointer,
+            ret_val_ptr: caller_ret_val,
         };
         let frame = self.create_frame(
             callee,
@@ -263,10 +271,18 @@ impl<M: Memory> Machine<M> {
         Terminator::Call { callee, calling_convention: caller_conv, arguments, ret: ret_expr, next_block, unwind_block }: Terminator
     ) -> NdResult {
         // First evaluate the return place. (Left-to-right!)
-        let (ret_place, ret_ty) = self.eval_place(ret_expr)?;
-        // FIXME: should we care about `caller_ret_place.align`?
-        // Make sure we can use it in-place.
-        self.prepare_for_inplace_passing(ret_place, ret_ty)?;
+        let caller_ret = if let Some(local) = ret_expr.as_externref_local(self.cur_frame().func.locals) {
+            // An externref local is not a place.
+            // Like a return place, it is de-initialized for the duration of the call.
+            self.set_externref_local(local, None)?;
+            (ReturnValue::ExternrefLocal(local), Type::Externref)
+        } else {
+            let (ret_place, ret_ty) = self.eval_place(ret_expr)?;
+            // FIXME: should we care about `caller_ret_place.align`?
+            // Make sure we can use it in-place.
+            self.prepare_for_inplace_passing(ret_place, ret_ty)?;
+            (ReturnValue::Pointer(ret_place.ptr.thin_pointer), ret_ty)
+        };
 
         // Then evaluate the function that will be called.
         let (callee_val, _) = self.eval_value(callee)?;
@@ -281,7 +297,7 @@ impl<M: Memory> Machine<M> {
             callee,
             caller_conv,
             arguments,
-            (ret_place, ret_ty),
+            caller_ret,
             next_block,
             unwind_block,
         )
@@ -329,8 +345,16 @@ impl<M: Memory> Machine<M> {
         // To match `Call`, and since the callee might have written to its return place using a totally different type,
         // we copy at the callee (source) type -- the one place where we ensure the return value matches that type.
         let callee_ty = frame.func.locals[frame.func.ret];
-        let align = callee_ty.layout::<M::T>().expect_align("the return value is a local and thus sized");
-        let ret_val = self.typed_load(frame.locals[frame.func.ret], callee_ty, align, Atomicity::None)?;
+        let ret_val = if callee_ty.layout::<M::T>().is_externref() {
+            // Externref locals are not in memory; the stack frame stores their value.
+            let Some(val) = frame.externref_locals[frame.func.ret] else {
+                throw_ub!("read of an uninitialized externref local");
+            };
+            val
+        } else {
+            let align = callee_ty.layout::<M::T>().expect_align("the return value is a local and thus sized");
+            self.typed_load(frame.locals[frame.func.ret], callee_ty, align, Atomicity::None)?
+        };
 
         // Deallocate everything.
         for local in frame.locals.keys() {
@@ -347,18 +371,27 @@ impl<M: Memory> Machine<M> {
                 // Therefore the thread must terminate now.
                 self.terminate_active_thread()?;
             }
-            StackPopAction::BackToCaller { ret_val_ptr: caller_ret_ptr, next_block, .. } => {
+            StackPopAction::BackToCaller { ret_val_ptr, next_block, .. } => {
                 // There must be a caller.
                 assert!(self.active_thread().stack.len() > 0);
                 // Store the return value where the caller wanted it.
-                // Crucially, we are doing the store at the same type as the load above.
-                self.typed_store(
-                    caller_ret_ptr,
-                    ret_val,
-                    callee_ty,
-                    align,
-                    Atomicity::None,
-                )?;
+                match ret_val_ptr {
+                    ReturnValue::Pointer(caller_ret_ptr) => {
+                        // Crucially, we are doing the store at the same type as the load above.
+                        let align = callee_ty.layout::<M::T>().expect_align("the return value is a local and thus sized");
+                        self.typed_store(
+                            caller_ret_ptr,
+                            ret_val,
+                            callee_ty,
+                            align,
+                            Atomicity::None,
+                        )?;
+                    }
+                    ReturnValue::ExternrefLocal(local) => {
+                        // The local was live when the call started, and is still live since only its own frame can change that.
+                        self.mutate_cur_frame(|frame, _mem| { frame.externref_locals.insert(local, Some(ret_val)); });
+                    }
+                }
 
                 // Jump to where the caller wants us to jump.
                 if let Some(next_block) = next_block {
@@ -463,18 +496,25 @@ impl<M: Memory> Machine<M> {
         &mut self,
         Terminator::Intrinsic { intrinsic, arguments, ret: ret_expr, next_block }: Terminator
     ) -> NdResult {
-        // First evaluate return place (left-to-right evaluation).
-        let (ret_place, ret_ty) = self.eval_place(ret_expr)?;
+        if let Some(local) = ret_expr.as_externref_local(self.cur_frame().func.locals) {
+            // An externref local is not a place, so the return value is written to the stack frame.
+            let arguments = arguments.try_map(|arg| self.eval_value(arg))?;
+            let value = self.eval_intrinsic(intrinsic, arguments, Type::Externref)?;
+            self.set_externref_local(local, Some(value))?;
+        } else {
+            // First evaluate return place (left-to-right evaluation).
+            let (ret_place, ret_ty) = self.eval_place(ret_expr)?;
 
-        // Evaluate all arguments.
-        let arguments = arguments.try_map(|arg| self.eval_value(arg))?;
+            // Evaluate all arguments.
+            let arguments = arguments.try_map(|arg| self.eval_value(arg))?;
 
-        // Run the actual intrinsic.
-        let value = self.eval_intrinsic(intrinsic, arguments, ret_ty)?;
+            // Run the actual intrinsic.
+            let value = self.eval_intrinsic(intrinsic, arguments, ret_ty)?;
 
-        // Store return value.
-        // `eval_intrinsic` above must guarantee that `value` has the right type.
-        self.place_store(ret_place, value, ret_ty)?;
+            // Store return value.
+            // `eval_intrinsic` above must guarantee that `value` has the right type.
+            self.place_store(ret_place, value, ret_ty)?;
+        }
 
         // Jump to next block.
         if let Some(next_block) = next_block {

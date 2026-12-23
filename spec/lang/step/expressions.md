@@ -144,6 +144,16 @@ impl<M: Memory> Machine<M> {
         ret(self.typed_load(place.ptr.thin_pointer, ty, Align::ONE, Atomicity::None)?)
     }
 
+    fn eval_value(&mut self, ValueExpr::ExternrefGet(local): ValueExpr) -> Result<(Value<M>, Type)> {
+        let Some(val) = self.cur_frame().externref_locals.get(local) else {
+            throw_ub!("access to a dead local");
+        };
+        let Some(val) = val else {
+            throw_ub!("read of an uninitialized externref local");
+        };
+        ret((val, Type::Externref))
+    }
+
     fn eval_value(&mut self, ValueExpr::Load { source }: ValueExpr) -> Result<(Value<M>, Type)> {
         let (place, ty) = self.eval_place(source)?;
         // WF ensures all load expressions are sized.

@@ -241,6 +241,16 @@ impl FunctionBuilder {
         });
     }
 
+    pub fn externref_new(&mut self, ret: PlaceExpr) {
+        self.finish_with_next_block(|next_block| externref_new(ret, bbname_into_u32(next_block)));
+    }
+
+    pub fn externref_eq(&mut self, ret: PlaceExpr, left: ValueExpr, right: ValueExpr) {
+        self.finish_with_next_block(|next_block| {
+            externref_eq(ret, left, right, bbname_into_u32(next_block))
+        });
+    }
+
     // terminators with 2 or more following blocks
 
     pub fn if_<F, G>(&mut self, condition: ValueExpr, then_branch: F, else_branch: G)
@@ -572,6 +582,24 @@ pub fn get_unwind_payload(ret: PlaceExpr, next: u32) -> Terminator {
     Terminator::Intrinsic {
         intrinsic: IntrinsicOp::GetUnwindPayload,
         arguments: list!(),
+        ret,
+        next_block: Some(BbName(Name::from_internal(next))),
+    }
+}
+
+pub fn externref_new(ret: PlaceExpr, next: u32) -> Terminator {
+    Terminator::Intrinsic {
+        intrinsic: IntrinsicOp::ExternrefNew,
+        arguments: list![],
+        ret,
+        next_block: Some(BbName(Name::from_internal(next))),
+    }
+}
+
+pub fn externref_eq(ret: PlaceExpr, left: ValueExpr, right: ValueExpr, next: u32) -> Terminator {
+    Terminator::Intrinsic {
+        intrinsic: IntrinsicOp::ExternrefEq,
+        arguments: list![left, right],
         ret,
         next_block: Some(BbName(Name::from_internal(next))),
     }

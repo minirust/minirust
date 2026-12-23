@@ -5,6 +5,11 @@ impl FunctionBuilder {
         self.cur_block().statements.push(Statement::Assign { destination, source });
     }
 
+    pub fn externref_set(&mut self, local: PlaceExpr, value: ValueExpr) {
+        let PlaceExpr::Local(local) = local else { panic!("PlaceExpr is not a local") };
+        self.cur_block().statements.push(Statement::ExternrefSet { local, value });
+    }
+
     pub fn place_mention(&mut self, place: PlaceExpr) {
         self.cur_block().statements.push(Statement::PlaceMention(place));
     }
@@ -32,6 +37,10 @@ impl FunctionBuilder {
 
 pub fn assign(destination: PlaceExpr, source: ValueExpr) -> Statement {
     Statement::Assign { destination, source }
+}
+
+pub fn externref_set(x: u32, value: ValueExpr) -> Statement {
+    Statement::ExternrefSet { local: LocalName(Name::from_internal(x)), value }
 }
 
 pub fn place_mention(place: PlaceExpr) -> Statement {

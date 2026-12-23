@@ -54,6 +54,7 @@ impl LayoutStrategy {
                 tail.check_wf::<T>(prog)?;
                 ensure_wf(!tail.is_sized(), "LayoutStrategy: tuple with sized tail")?;
             }
+            LayoutStrategy::Externref => (),
         };
 
         ret(())
@@ -71,6 +72,7 @@ impl LayoutStrategy {
             LayoutStrategy::TraitObject(..) => (),
             // The size and align computation aligns the size of the full tuple.
             LayoutStrategy::Tuple { tail, .. } => tail.check_aligned()?,
+            LayoutStrategy::Externref => (),
         };
 
         ret(())
@@ -113,6 +115,8 @@ impl PointeeInfo {
     fn check_wf<T: Target>(self, prog: Program) -> Result<()> {
         // We do *not* require that size is a multiple of align!
         self.layout.check_wf::<T>(prog)?;
+        // Externref values do not live in memory, so nothing can point to them.
+        ensure_wf(!self.layout.is_externref(), "PointeeInfo: externref pointee")?;
         self.unsafe_cells.check_wf::<T>(self.layout)?;
 
         ret(())
@@ -153,6 +157,8 @@ impl Type {
                     ty.check_wf::<T>(prog)?;
                     let layout = ty.layout::<T>();
                     ensure_wf(layout.is_sized(), "Type::Tuple: unsized field type in head")?;
+                    // Externref has no byte representation, so it cannot be a tuple field.
+                    ensure_wf(!layout.is_externref(), "Type::Tuple: externref field type")?;
                     Ok((offset, layout.expect_size("ensured to be sized above")))
                 })?;
                 // The fields must not overlap.
@@ -180,18 +186,26 @@ impl Type {
             }
             Array { elem, count } => {
                 ensure_wf(count >= 0, "Type::Array: negative amount of elements")?;
-                ensure_wf(elem.layout::<T>().is_sized(), "Type::Array: unsized element type")?;
+                // The element type must be checked before we may call `layout()` on it.
                 elem.check_wf::<T>(prog)?;
+                // Externref has no byte representation, so it cannot be an array element.
+                ensure_wf(!elem.layout::<T>().is_externref(), "Type::Array: externref element type")?;
+                ensure_wf(elem.layout::<T>().is_sized(), "Type::Array: unsized element type")?;
             }
             Slice { elem } => {
-                ensure_wf(elem.layout::<T>().is_sized(), "Type::Slice: unsized element type")?;
+                // The element type must be checked before we may call `layout()` on it.
                 elem.check_wf::<T>(prog)?;
+                // Externref has no byte representation, so it cannot be a slice element.
+                ensure_wf(!elem.layout::<T>().is_externref(), "Type::Slice: externref element type")?;
+                ensure_wf(elem.layout::<T>().is_sized(), "Type::Slice: unsized element type")?;
             }
             Union { fields, size, chunks, align: _ } => {
                 // The fields may overlap, but they must all fit the size.
                 for (offset, ty) in fields {
                     ty.check_wf::<T>(prog)?;
                     ensure_wf(ty.layout::<T>().is_sized(), "Type::Union: unsized field type")?;
+                    // Externref has no byte representation, so it cannot be a union field.
+                    ensure_wf(!ty.layout::<T>().is_externref(), "Type::Union: externref field type")?;
                     ensure_wf(
                         size >= offset + ty.layout::<T>().expect_size("ensured to be sized above"),
                         "Type::Union: field size does not fit union",
@@ -228,6 +242,8 @@ impl Type {
                     )?;
 
                     variant.ty.check_wf::<T>(prog)?;
+                    // Externref has no byte representation, so it cannot be an enum variant.
+                    ensure_wf(!variant.ty.layout::<T>().is_externref(), "Type::Enum: externref variant type")?;
                     let LayoutStrategy::Sized(var_size, var_align) = variant.ty.layout::<T>() else {
                         throw_ill_formed!("Type::Enum: variant type is unsized")
                     };
@@ -248,6 +264,10 @@ impl Type {
             }
             TraitObject(trait_name) => {
                 ensure_wf(prog.traits.contains_key(trait_name), "Type::TraitObject: trait name doesn't exist")?;
+            }
+            Externref => {
+                // Only a WebAssembly host can provide values of this type.
+                ensure_wf(T::WASM_EMBEDDING, "Type::Externref: externref requires a WebAssembly embedding")?;
             }
         }
 
@@ -398,6 +418,10 @@ impl ValueExpr {
                 };
                 Type::Int(discriminant_ty)
             }
+            ExternrefGet(local) => {
+                ensure_wf(locals.get(local) == Some(Type::Externref), "ValueExpr::ExternrefGet: not an externref local")?;
+                Type::Externref
+            }
             Load { source } => {
                 let val_ty = source.check_wf::<T>(locals, prog)?;
                 ensure_wf(val_ty.layout::<T>().is_sized(), "ValueExpr::Load: unsized value type")?;
@@ -435,6 +459,9 @@ impl ValueExpr {
                                 Type::Int(int_ty)
                             }
                             Transmute(new_ty) => {
+                                // Externref values have no byte representation, so they cannot be transmuted.
+                                ensure_wf(!operand.layout::<T>().is_externref(), "Cast::Transmute: externref source type")?;
+                                ensure_wf(!new_ty.layout::<T>().is_externref(), "Cast::Transmute: externref target type")?;
                                 ensure_wf(operand.layout::<T>().is_sized(), "Cast::Transmute: unsized source type")?;
                                 ensure_wf(new_ty.layout::<T>().is_sized(), "Cast::Transmute: unsized target type")?;
                                 new_ty
@@ -454,6 +481,8 @@ impl ValueExpr {
                     }
                     ComputeSize(ty) | ComputeAlign(ty) => {
                         ty.check_wf::<T>(prog)?;
+                        // Externref has no byte size or alignment.
+                        ensure_wf(!ty.layout::<T>().is_externref(), "UnOp::ComputeSize|ComputeAlign: externref has no size or alignment")?;
                         // A thin pointer can also be the target type, with unit metadata.
                         let meta_ty = ty.meta_kind().ty::<T>();
                         if operand != meta_ty {
@@ -558,17 +587,39 @@ impl ValueExpr {
 }
 
 impl PlaceExpr {
+    /// The return target of a call or intrinsic may be an externref local, even though that is not a place.
+    /// Returns the local if `self` is such a return target.
+    fn as_externref_local(self, locals: Map<LocalName, Type>) -> Option<LocalName> {
+        let PlaceExpr::Local(local) = self else { return None };
+        if locals.get(local) == Some(Type::Externref) { Some(local) } else { None }
+    }
+
+    /// Check the return target of a call or intrinsic.
+    fn check_ret_wf<T: Target>(self, locals: Map<LocalName, Type>, prog: Program) -> Result<Type> {
+        if self.as_externref_local(locals).is_some() {
+            return ret(Type::Externref);
+        }
+        self.check_wf::<T>(locals, prog)
+    }
+
     fn check_wf<T: Target>(self, locals: Map<LocalName, Type>, prog: Program) -> Result<Type> {
         use PlaceExpr::*;
         ret(match self {
             Local(name) => {
-                match locals.get(name) {
+                let ty = match locals.get(name) {
                     None => throw_ill_formed!("PlaceExpr::Local: unknown local name"),
                     Some(local) => local,
-                }
+                };
+                // Externref locals are not backed by memory, so they are not places.
+                ensure_wf(ty != Type::Externref, "PlaceExpr::Local: externref local")?;
+                ty
             },
             Deref { operand, ty } => {
                 ty.check_wf::<T>(prog)?;
+                // Externref values do not live in memory, so no pointer can be dereferenced at this type.
+                // Together with the restrictions on types and on locals,
+                // this ensures that no place has type externref.
+                ensure_wf(!ty.layout::<T>().is_externref(), "PlaceExpr::Deref: externref type")?;
                 let op_ty = operand.check_wf::<T>(locals, prog)?;
                 let Type::Ptr(op_ptr_ty) = op_ty else {
                     throw_ill_formed!("PlaceExpr::Deref: invalid operand type");
@@ -654,6 +705,11 @@ impl Statement {
                 let right = source.check_wf::<T>(func.locals, prog)?;
                 ensure_wf(left == right, "Statement::Assign: destination and source type differ")?;
                 assert!(right.layout::<T>().is_sized(), "ValueExpr always return sized types");
+            }
+            ExternrefSet { local, value } => {
+                ensure_wf(func.locals.get(local) == Some(Type::Externref), "Statement::ExternrefSet: not an externref local")?;
+                let ty = value.check_wf::<T>(func.locals, prog)?;
+                ensure_wf(ty == Type::Externref, "Statement::ExternrefSet: value is not an externref")?;
             }
             PlaceMention(place) => {
                 place.check_wf::<T>(func.locals, prog)?;
@@ -743,19 +799,27 @@ impl Terminator {
             Unreachable => {}
             Intrinsic { intrinsic, arguments, ret, next_block } => {
                 // Return and argument expressions must all typecheck with some type.
-                let ret_ty = ret.check_wf::<T>(func.locals, prog)?;
+                // Only the host creates externrefs, so only `ExternrefNew` can return into an externref local.
+                let ret_ty = if matches!(intrinsic, IntrinsicOp::ExternrefNew) {
+                    ret.check_ret_wf::<T>(func.locals, prog)?
+                } else {
+                    ret.check_wf::<T>(func.locals, prog)?
+                };
                 ensure_wf(ret_ty.layout::<T>().is_sized(), "Terminator::Intrinsic: unsized return type")?;
                 for arg in arguments {
                     let arg_ty = arg.check_wf::<T>(func.locals, prog)?;
                     ensure_wf(arg_ty.layout::<T>().is_sized(), "Terminator::Intrinsic: unsized argument type")?;
                 }
 
-                // Currently only AtomicFetchAndOp has special well-formedness requirements.
+                // Currently only AtomicFetchAndOp and the host intrinsics have special well-formedness requirements.
                 match intrinsic {
                     IntrinsicOp::AtomicFetchAndOp(op) => {
                         if !is_atomic_binop(op) {
                             throw_ill_formed!("IntrinsicOp::AtomicFetchAndOp: non atomic op");
                         }
+                    }
+                    IntrinsicOp::ExternrefNew | IntrinsicOp::ExternrefEq => {
+                        ensure_wf(T::WASM_EMBEDDING, "IntrinsicOp: externref host intrinsic requires a WebAssembly embedding")?;
                     }
                     _ => {}
                 }
@@ -764,16 +828,23 @@ impl Terminator {
                     func.check_next_block(block_kind, next_block)?;
                 }
             }
-            Call { callee, calling_convention: _, arguments, ret, next_block, unwind_block } => {
+            Call { callee, calling_convention, arguments, ret, next_block, unwind_block } => {
                 let ty = callee.check_wf::<T>(func.locals, prog)?;
                 ensure_wf(matches!(ty, Type::Ptr(PtrType::Fn)), "Terminator::Call: invalid type")?;
 
                 // Return and argument expressions must all typecheck with some sized type.
-                let ret_ty = ret.check_wf::<T>(func.locals, prog)?;
+                // Only `extern "C"` calls can pass or return an externref.
+                let is_c = calling_convention == CallingConvention::C;
+                let ret_ty = if is_c {
+                    ret.check_ret_wf::<T>(func.locals, prog)?
+                } else {
+                    ret.check_wf::<T>(func.locals, prog)?
+                };
                 ensure_wf(ret_ty.layout::<T>().is_sized(), "Terminator::Call: unsized return type")?;
                 for arg in arguments {
                     let arg_ty = arg.check_wf::<T>(func.locals, prog)?;
                     ensure_wf(arg_ty.layout::<T>().is_sized(), "Terminator::Call: unsized argument type")?;
+                    ensure_wf(is_c || arg_ty != Type::Externref, "Terminator::Call: externref argument in a call that is not `extern \"C\"`")?;
                 }
 
                 if let Some(next_block) = next_block {
@@ -816,9 +887,11 @@ impl Terminator {
 impl Function {
     fn check_wf<T: Target>(self, prog: Program) -> Result<()> {
         // Ensure all locals have a valid type.
+        // The type must be checked before we may call `layout()` on it
+        // (e.g. `layout()` panics on slices of unsized types).
         for ty in self.locals.values() {
-            ensure_wf(ty.layout::<T>().is_sized(), "Function: unsized local variable")?;
             ty.check_wf::<T>(prog)?;
+            ensure_wf(ty.layout::<T>().is_sized(), "Function: unsized local variable")?;
         }
 
         // Compute initially live locals: arguments and return values.
@@ -834,6 +907,14 @@ impl Function {
         if start_live.try_insert(self.ret).is_err() {
             throw_ill_formed!("Function: return local is also used for an argument");
         };
+
+        // Only the C calling convention defines how an externref is passed.
+        if self.calling_convention != CallingConvention::C {
+            ensure_wf(
+                start_live.iter().all(|local| !self.locals[local].layout::<T>().is_externref()),
+                "Function: externref in the signature of a function that is not `extern \"C\"`"
+            )?;
+        }
 
         // Check all basic blocks.
         for block in self.blocks.values() {

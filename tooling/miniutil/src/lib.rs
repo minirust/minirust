@@ -29,3 +29,5 @@ pub mod run;
 pub type DefaultTarget = x86_64;
 pub type BasicMem = BasicMemory<DefaultTarget>;
 pub type TreeBorrowMem = TreeBorrowsMemory<DefaultTarget>;
+pub type WasmBasicMem = BasicMemory<wasm64>;
+pub type WasmTreeBorrowMem = TreeBorrowsMemory<wasm64>;

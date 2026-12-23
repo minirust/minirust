@@ -47,6 +47,9 @@ pub enum ValueExpr {
         #[specr::indirection]
         place: PlaceExpr,
     },
+    /// Read an `externref` local of the current stack frame.
+    /// Such locals are not backed by memory, so they are not places and cannot be loaded from.
+    ExternrefGet(LocalName),
     /// Load a value from memory.
     Load {
         /// The place to load from.
@@ -288,6 +291,12 @@ pub enum Statement {
         destination: PlaceExpr,
         source: ValueExpr,
     },
+    /// Write `value` to an `externref` local of the current stack frame.
+    /// Such locals are not backed by memory, so they are not places and cannot be assigned to.
+    ExternrefSet {
+        local: LocalName,
+        value: ValueExpr,
+    },
     /// Evaluate a place without accessing it.
     /// This is the result of translating e.g. `let _ = place;`.
     PlaceMention(PlaceExpr),
@@ -439,6 +448,10 @@ pub enum IntrinsicOp {
     PointerWithExposedProvenance,
     /// Access the current unwinding payload. UB if not currently unwinding.
     GetUnwindPayload,
+    /// Ask the host for a new `externref`, distinct from all existing ones.
+    ExternrefNew,
+    /// Ask the host whether two `externref`s are the same reference; returns `bool`.
+    ExternrefEq,
 }
 ```
 

@@ -104,6 +104,8 @@ pub enum LayoutStrategy {
         #[specr::indirection]
         tail: LayoutStrategy,
     },
+    // WebAssembly embedding opaque `externref` type.
+    Externref,
 }
 
 /// Describes where in a potentially unsized type the UnsafeCell are.
