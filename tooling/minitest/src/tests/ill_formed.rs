@@ -36,3 +36,14 @@ fn type_mismatch() {
     let p = small_program(locals, stmts);
     assert_ill_formed::<BasicMem>(p, "Statement::Assign: destination and source type differ");
 }
+
+#[test]
+fn ill_formed_tuple_field() {
+    // The inner tuple has overlapping fields.
+    let inner =
+        tuple_ty(&[(size(0), <u8>::get_type()), (size(0), <u8>::get_type())], size(1), align(1));
+    let outer = tuple_ty(&[(size(0), inner)], size(1), align(1));
+
+    let p = small_program(&[outer], &[]);
+    assert_ill_formed::<BasicMem>(p, "Type::Tuple: overlapping fields");
+}
