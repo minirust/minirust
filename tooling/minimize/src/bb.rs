@@ -531,7 +531,7 @@ impl<'cx, 'tcx> FnCtxt<'cx, 'tcx> {
 
                 // Compute distance in bytes.
                 let offset_bytes = ValueExpr::BinOp {
-                    operator: BinOp::PtrOffsetFrom { inbounds: false, nonneg: unsigned },
+                    operator: BinOp::PtrOffsetFrom { inbounds: true, nonneg: unsigned },
                     left: GcCow::new(l),
                     right: GcCow::new(r),
                 };
