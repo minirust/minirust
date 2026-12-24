@@ -110,27 +110,27 @@ impl<'tcx> Ctxt<'tcx> {
             panic!("generate_trait called on non trait object type");
         };
 
-        let Some(princial_def_id) = trait_.principal_def_id() else {
+        let Some(principal) = trait_.principal() else {
             // no principal trait means no methods
             return Set::new();
         };
 
-        let existential_trait_ref =
-            self.tcx.instantiate_bound_regions_with_erased(trait_.principal().unwrap());
+        let existential_trait_ref = self.tcx.instantiate_bound_regions_with_erased(principal);
         // A trait ref with `dyn Trait` as the self type.
         // This corresponds to `dyn Trait: Trait`, which matches how the Rust compiler
         // handles a method call on `dyn Trait`.
         let trait_ref = existential_trait_ref.with_self_ty(self.tcx, trait_obj_ty);
-        let vtable_base = self.tcx.first_method_vtable_slot(trait_ref);
 
-        // The method names are given by the index into the vtable, which is the base offset
-        // plus the index into the "own_existential_vtable_entries" list.
+        // The method names are given by the index into the vtable. The vtable also contains the
+        // methods of all supertraits, so we take the method entries of the whole vtable layout,
+        // like `generate_vtable` does.
         let mut methods = self
             .tcx
-            .own_existential_vtable_entries(princial_def_id)
+            .vtable_entries(trait_ref)
             .iter()
             .enumerate()
-            .map(|(i, _)| TraitMethodName(Name::from_internal((vtable_base + i) as _)))
+            .filter(|(_, entry)| matches!(entry, rs::VtblEntry::Method(_)))
+            .map(|(idx, _)| TraitMethodName(Name::from_internal(idx as _)))
             .collect::<Set<_>>();
 
         // Add the DropInPlace method for all traits.
